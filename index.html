@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32 Message Sender</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      background: #0f172a; color: #f8fafc; min-height: 100vh;
+      display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .card {
+      background: #1e293b; width: 100%; max-width: 400px;
+      padding: 24px; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
+    }
+    h2 { font-size: 1.3rem; margin-bottom: 6px; }
+    .status {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 0.85rem; margin-bottom: 18px; color: #94a3b8;
+    }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; }
+    .dot.ok { background: #22c55e; }
+    .dot.err { background: #ef4444; }
+    textarea {
+      width: 100%; height: 95px; padding: 12px; border-radius: 10px;
+      border: 1px solid #334155; background: #0f172a; color: #f8fafc;
+      font-size: 1rem; resize: none; outline: none;
+    }
+    textarea:focus { border-color: #38bdf8; }
+    .meta {
+      display: flex; justify-content: space-between; font-size: 0.8rem;
+      color: #94a3b8; margin: 6px 0 16px;
+    }
+    button {
+      width: 100%; padding: 13px; border: none; border-radius: 10px;
+      background: #0ea5e9; color: white; font-size: 1rem; font-weight: 600;
+      cursor: pointer; transition: background 0.2s;
+    }
+    button:hover { background: #0284c7; }
+    button:disabled { background: #475569; cursor: not-allowed; }
+    .feedback {
+      margin-top: 14px; text-align: center; font-size: 0.9rem;
+      min-height: 20px; color: #4ade80;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>ESP32 Display Message</h2>
+    <div class="status">
+      <span class="dot" id="dot"></span>
+      <span id="statusText">Connecting to MQTT...</span>
+    </div>
+
+    <textarea id="msgInput" maxlength="63" placeholder="Type your message (English)..."></textarea>
+    <div class="meta">
+      <span>Topic: <strong id="topicLabel"></strong></span>
+      <span id="charCount">0 / 63</span>
+    </div>
+
+    <button id="sendBtn" disabled>Send to Display</button>
+    <div class="feedback" id="feedback"></div>
+  </div>
+
+  <script>
+    // ESP32 কোডের সাথে হুবহু একই Topic এখানে রাখুন
+    const MQTT_TOPIC = "myesp32/oled/msg01";
+    const BROKER_URL = "wss://broker.emqx.io:8084/mqtt";
+
+    const dot = document.getElementById("dot");
+    const statusText = document.getElementById("statusText");
+    const msgInput = document.getElementById("msgInput");
+    const charCount = document.getElementById("charCount");
+    const sendBtn = document.getElementById("sendBtn");
+    const feedback = document.getElementById("feedback");
+    document.getElementById("topicLabel").textContent = MQTT_TOPIC;
+
+    msgInput.addEventListener("input", () => {
+      charCount.textContent = `${msgInput.value.length} / 63`;
+    });
+
+    const client = mqtt.connect(BROKER_URL, {
+      clientId: "web_" + Math.random().toString(16).slice(2, 10),
+      clean: true,
+      reconnectPeriod: 3000
+    });
+
+    client.on("connect", () => {
+      dot.className = "dot ok";
+      statusText.textContent = "Connected & Ready";
+      sendBtn.disabled = false;
+    });
+
+    client.on("reconnect", () => {
+      dot.className = "dot";
+      statusText.textContent = "Reconnecting...";
+      sendBtn.disabled = true;
+    });
+
+    client.on("error", () => {
+      dot.className = "dot err";
+      statusText.textContent = "Connection Error";
+      sendBtn.disabled = true;
+    });
+
+    function sendMessage() {
+      const text = msgInput.value.trim();
+      if (!text) return;
+
+      client.publish(MQTT_TOPIC, text, {}, (err) => {
+        if (err) {
+          feedback.style.color = "#f87171";
+          feedback.textContent = "Failed to send!";
+        } else {
+          feedback.style.color = "#4ade80";
+          feedback.textContent = "Message sent to ESP32!";
+          msgInput.value = "";
+          charCount.textContent = "0 / 63";
+          setTimeout(() => { feedback.textContent = ""; }, 3000);
+        }
+      });
+    }
+
+    sendBtn.addEventListener("click", sendMessage);
+    msgInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+  </script>
+</body>
+</html>

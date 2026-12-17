@@ -15,12 +15,16 @@
       background: #1e293b; width: 100%; max-width: 400px;
       padding: 24px; border-radius: 16px; box-shadow: 0 10px 25px rgba(0,0,0,0.4);
     }
-    h2 { font-size: 1.3rem; margin-bottom: 6px; }
-    .status {
-      display: inline-flex; align-items: center; gap: 8px;
-      font-size: 0.85rem; margin-bottom: 18px; color: #94a3b8;
+    h2 { font-size: 1.3rem; margin-bottom: 10px; }
+    .status-row {
+      display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 18px;
     }
-    .dot { width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 7px;
+      background: #0f172a; border: 1px solid #334155;
+      padding: 6px 11px; border-radius: 999px; font-size: 0.82rem; color: #cbd5e1;
+    }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #f59e0b; }
     .dot.ok { background: #22c55e; }
     .dot.err { background: #ef4444; }
     label {
@@ -59,9 +63,15 @@
 <body>
   <div class="card">
     <h2>ESP32 Display Message</h2>
-    <div class="status">
-      <span class="dot" id="dot"></span>
-      <span id="statusText">Connecting to MQTT...</span>
+    <div class="status-row">
+      <div class="badge">
+        <span class="dot" id="brokerDot"></span>
+        <span id="brokerText">Server: Connecting...</span>
+      </div>
+      <div class="badge">
+        <span class="dot" id="espDot"></span>
+        <span id="espText">ESP32: Checking...</span>
+      </div>
     </div>
 
     <label for="nameInput">Input your name</label>
@@ -81,32 +91,49 @@
   </div>
 
   <script>
-    const MQTT_TOPIC = "myesp32/oled/msg01";
-    const BROKER_URL = "wss://broker.emqx.io:8084/mqtt";
-    const STORAGE_KEY = "esp32_sender_name";
+    const MQTT_TOPIC        = "myesp32/oled/msg01";
+    const MQTT_STATUS_TOPIC = "myesp32/oled/msg01/status";
+    const BROKER_URL        = "wss://broker.emqx.io:8084/mqtt";
+    const STORAGE_KEY       = "esp32_sender_name";
     const MAX_DISPLAY_CHARS = 63;
 
-    const dot = document.getElementById("dot");
-    const statusText = document.getElementById("statusText");
-    const nameInput = document.getElementById("nameInput");
-    const msgInput = document.getElementById("msgInput");
-    const charCount = document.getElementById("charCount");
-    const sendBtn = document.getElementById("sendBtn");
-    const hint = document.getElementById("hint");
-    const feedback = document.getElementById("feedback");
+    const brokerDot  = document.getElementById("brokerDot");
+    const brokerText = document.getElementById("brokerText");
+    const espDot     = document.getElementById("espDot");
+    const espText    = document.getElementById("espText");
+    const nameInput  = document.getElementById("nameInput");
+    const msgInput   = document.getElementById("msgInput");
+    const charCount  = document.getElementById("charCount");
+    const sendBtn    = document.getElementById("sendBtn");
+    const hint       = document.getElementById("hint");
+    const feedback   = document.getElementById("feedback");
     document.getElementById("topicLabel").textContent = MQTT_TOPIC;
 
     let isConnected = false;
+    let isEspOnline = false;
+    let statusReceived = false;
 
-    // আগে সেভ করা নাম থাকলে অটো লোড করা
     try {
       const savedName = localStorage.getItem(STORAGE_KEY);
       if (savedName) nameInput.value = savedName;
     } catch (e) {}
 
+    function setEspStatus(online) {
+      isEspOnline = online;
+      statusReceived = true;
+      if (online) {
+        espDot.className = "dot ok";
+        espText.textContent = "ESP32: Connected";
+      } else {
+        espDot.className = "dot err";
+        espText.textContent = "ESP32: Offline";
+      }
+      updateUI();
+    }
+
     function updateUI() {
       const name = nameInput.value.trim();
-      const prefixLen = name.length > 0 ? name.length + 2 : 0; // "Name: "
+      const prefixLen = name.length > 0 ? name.length + 2 : 0;
       const maxMsgLen = Math.max(10, MAX_DISPLAY_CHARS - prefixLen);
       msgInput.maxLength = maxMsgLen;
 
@@ -121,7 +148,14 @@
       const hasMsg = msgInput.value.trim().length > 0;
 
       sendBtn.disabled = !(isConnected && hasName && hasMsg);
-      hint.textContent = hasName ? "" : "Please input your name first to send.";
+
+      if (!hasName) {
+        hint.textContent = "Please input your name first to send.";
+      } else if (statusReceived && !isEspOnline) {
+        hint.textContent = "ESP32 is currently offline.";
+      } else {
+        hint.textContent = "";
+      }
     }
 
     nameInput.addEventListener("input", () => {
@@ -141,15 +175,31 @@
 
     client.on("connect", () => {
       isConnected = true;
-      dot.className = "dot ok";
-      statusText.textContent = "Connected & Ready";
+      brokerDot.className = "dot ok";
+      brokerText.textContent = "Server: Connected";
+
+      // ESP32-এর লাইভ স্ট্যাটাস জানার জন্য সাবস্ক্রাইব করা
+      client.subscribe(MQTT_STATUS_TOPIC);
+
+      // ৩ সেকেন্ডে কোনো স্ট্যাটাস না এলে Offline দেখানো
+      setTimeout(() => {
+        if (!statusReceived) setEspStatus(false);
+      }, 3000);
+
       updateUI();
+    });
+
+    client.on("message", (topic, payload) => {
+      if (topic === MQTT_STATUS_TOPIC) {
+        const state = payload.toString().trim().toUpperCase();
+        setEspStatus(state === "ONLINE");
+      }
     });
 
     client.on("reconnect", () => {
       isConnected = false;
-      dot.className = "dot";
-      statusText.textContent = "Reconnecting...";
+      brokerDot.className = "dot";
+      brokerText.textContent = "Server: Reconnecting...";
       updateUI();
     });
 
@@ -160,8 +210,8 @@
 
     client.on("error", () => {
       isConnected = false;
-      dot.className = "dot err";
-      statusText.textContent = "Connection Error";
+      brokerDot.className = "dot err";
+      brokerText.textContent = "Server: Error";
       updateUI();
     });
 
@@ -172,7 +222,6 @@
       const text = msgInput.value.trim();
       if (!senderName || !text) return;
 
-      // নামের সাথে মেসেজ যুক্ত হয়ে ESP32-তে যাবে (যেমন: "Rakib: Hello!")
       const fullPayload = `${senderName}: ${text}`;
 
       client.publish(MQTT_TOPIC, fullPayload, {}, (err) => {

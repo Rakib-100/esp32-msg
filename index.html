@@ -23,12 +23,18 @@
     .dot { width: 10px; height: 10px; border-radius: 50%; background: #f59e0b; }
     .dot.ok { background: #22c55e; }
     .dot.err { background: #ef4444; }
-    textarea {
-      width: 100%; height: 95px; padding: 12px; border-radius: 10px;
-      border: 1px solid #334155; background: #0f172a; color: #f8fafc;
-      font-size: 1rem; resize: none; outline: none;
+    label {
+      display: block; font-size: 0.85rem; color: #cbd5e1;
+      margin-bottom: 6px; font-weight: 500;
     }
-    textarea:focus { border-color: #38bdf8; }
+    input[type="text"], textarea {
+      width: 100%; padding: 12px; border-radius: 10px;
+      border: 1px solid #334155; background: #0f172a; color: #f8fafc;
+      font-size: 1rem; outline: none;
+    }
+    input[type="text"] { margin-bottom: 14px; }
+    textarea { height: 95px; resize: none; }
+    input[type="text"]:focus, textarea:focus { border-color: #38bdf8; }
     .meta {
       display: flex; justify-content: space-between; font-size: 0.8rem;
       color: #94a3b8; margin: 6px 0 16px;
@@ -40,8 +46,12 @@
     }
     button:hover { background: #0284c7; }
     button:disabled { background: #475569; cursor: not-allowed; }
+    .hint {
+      margin-top: 10px; text-align: center; font-size: 0.82rem; color: #fbbf24;
+      min-height: 18px;
+    }
     .feedback {
-      margin-top: 14px; text-align: center; font-size: 0.9rem;
+      margin-top: 8px; text-align: center; font-size: 0.9rem;
       min-height: 20px; color: #4ade80;
     }
   </style>
@@ -54,32 +64,74 @@
       <span id="statusText">Connecting to MQTT...</span>
     </div>
 
+    <label for="nameInput">Input your name</label>
+    <input type="text" id="nameInput" maxlength="16" placeholder="Input your name..." autocomplete="name">
+
+    <label for="msgInput">Message</label>
     <textarea id="msgInput" maxlength="63" placeholder="Type your message (English)..."></textarea>
+
     <div class="meta">
       <span>Topic: <strong id="topicLabel"></strong></span>
       <span id="charCount">0 / 63</span>
     </div>
 
     <button id="sendBtn" disabled>Send to Display</button>
+    <div class="hint" id="hint"></div>
     <div class="feedback" id="feedback"></div>
   </div>
 
   <script>
-    // ESP32 কোডের সাথে হুবহু একই Topic এখানে রাখুন
     const MQTT_TOPIC = "myesp32/oled/msg01";
     const BROKER_URL = "wss://broker.emqx.io:8084/mqtt";
+    const STORAGE_KEY = "esp32_sender_name";
+    const MAX_DISPLAY_CHARS = 63;
 
     const dot = document.getElementById("dot");
     const statusText = document.getElementById("statusText");
+    const nameInput = document.getElementById("nameInput");
     const msgInput = document.getElementById("msgInput");
     const charCount = document.getElementById("charCount");
     const sendBtn = document.getElementById("sendBtn");
+    const hint = document.getElementById("hint");
     const feedback = document.getElementById("feedback");
     document.getElementById("topicLabel").textContent = MQTT_TOPIC;
 
-    msgInput.addEventListener("input", () => {
-      charCount.textContent = `${msgInput.value.length} / 63`;
+    let isConnected = false;
+
+    // আগে সেভ করা নাম থাকলে অটো লোড করা
+    try {
+      const savedName = localStorage.getItem(STORAGE_KEY);
+      if (savedName) nameInput.value = savedName;
+    } catch (e) {}
+
+    function updateUI() {
+      const name = nameInput.value.trim();
+      const prefixLen = name.length > 0 ? name.length + 2 : 0; // "Name: "
+      const maxMsgLen = Math.max(10, MAX_DISPLAY_CHARS - prefixLen);
+      msgInput.maxLength = maxMsgLen;
+
+      if (msgInput.value.length > maxMsgLen) {
+        msgInput.value = msgInput.value.slice(0, maxMsgLen);
+      }
+
+      const totalLen = prefixLen + msgInput.value.length;
+      charCount.textContent = `${totalLen} / ${MAX_DISPLAY_CHARS}`;
+
+      const hasName = name.length > 0;
+      const hasMsg = msgInput.value.trim().length > 0;
+
+      sendBtn.disabled = !(isConnected && hasName && hasMsg);
+      hint.textContent = hasName ? "" : "Please input your name first to send.";
+    }
+
+    nameInput.addEventListener("input", () => {
+      try {
+        localStorage.setItem(STORAGE_KEY, nameInput.value.trim());
+      } catch (e) {}
+      updateUI();
     });
+
+    msgInput.addEventListener("input", updateUI);
 
     const client = mqtt.connect(BROKER_URL, {
       clientId: "web_" + Math.random().toString(16).slice(2, 10),
@@ -88,28 +140,42 @@
     });
 
     client.on("connect", () => {
+      isConnected = true;
       dot.className = "dot ok";
       statusText.textContent = "Connected & Ready";
-      sendBtn.disabled = false;
+      updateUI();
     });
 
     client.on("reconnect", () => {
+      isConnected = false;
       dot.className = "dot";
       statusText.textContent = "Reconnecting...";
-      sendBtn.disabled = true;
+      updateUI();
+    });
+
+    client.on("close", () => {
+      isConnected = false;
+      updateUI();
     });
 
     client.on("error", () => {
+      isConnected = false;
       dot.className = "dot err";
       statusText.textContent = "Connection Error";
-      sendBtn.disabled = true;
+      updateUI();
     });
 
     function sendMessage() {
-      const text = msgInput.value.trim();
-      if (!text) return;
+      if (sendBtn.disabled) return;
 
-      client.publish(MQTT_TOPIC, text, {}, (err) => {
+      const senderName = nameInput.value.trim();
+      const text = msgInput.value.trim();
+      if (!senderName || !text) return;
+
+      // নামের সাথে মেসেজ যুক্ত হয়ে ESP32-তে যাবে (যেমন: "Rakib: Hello!")
+      const fullPayload = `${senderName}: ${text}`;
+
+      client.publish(MQTT_TOPIC, fullPayload, {}, (err) => {
         if (err) {
           feedback.style.color = "#f87171";
           feedback.textContent = "Failed to send!";
@@ -117,7 +183,7 @@
           feedback.style.color = "#4ade80";
           feedback.textContent = "Message sent to ESP32!";
           msgInput.value = "";
-          charCount.textContent = "0 / 63";
+          updateUI();
           setTimeout(() => { feedback.textContent = ""; }, 3000);
         }
       });
@@ -130,6 +196,8 @@
         sendMessage();
       }
     });
+
+    updateUI();
   </script>
 </body>
 </html>
